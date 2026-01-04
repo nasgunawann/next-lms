@@ -1,6 +1,13 @@
 -- Enable UUID extension
 create extension if not exists "uuid-ossp";
 
+-- Create Enum Type for Roles
+do $$ begin
+    create type user_role as enum ('student', 'lecturer', 'admin');
+exception
+    when duplicate_object then null;
+end $$;
+
 -- Profiles (Users)
 create table if not exists profiles (
   id uuid references auth.users not null primary key,
@@ -8,7 +15,7 @@ create table if not exists profiles (
   avatar_url text,
   nim text unique, -- Nomor Induk Mahasiswa / NIP (Lecturer ID)
   major text, -- Jurusan (e.g. Teknik Informatika)
-  role text check (role in ('student', 'lecturer', 'admin')) default 'student',
+  role user_role default 'student'::user_role,
   created_at timestamp with time zone default timezone('utc'::text, now()) not null
 );
 
@@ -93,6 +100,21 @@ create table if not exists stream_comments (
   created_at timestamp with time zone default timezone('utc'::text, now()) not null
 );
 
+-- Auto-Create Profile Trigger
+create or replace function public.handle_new_user()
+returns trigger as $$
+begin
+  insert into public.profiles (id, full_name, avatar_url, role)
+  values (new.id, new.raw_user_meta_data->>'full_name', new.raw_user_meta_data->>'avatar_url', 'student'::user_role);
+  return new;
+end;
+$$ language plpgsql security definer;
+
+drop trigger if exists on_auth_user_created on auth.users;
+create trigger on_auth_user_created
+  after insert on auth.users
+  for each row execute procedure public.handle_new_user();
+
 -- RLS Policies (Simple Starters)
 alter table profiles enable row level security;
 alter table courses enable row level security;
@@ -107,7 +129,11 @@ drop policy if exists "Public profiles are viewable by everyone" on profiles;
 create policy "Public profiles are viewable by everyone" on profiles for select using (true);
 
 drop policy if exists "Users can update own profile" on profiles;
-create policy "Users can update own profile" on profiles for update using (auth.uid() = id);
+create policy "Users can update own profile" on profiles for update using (
+    auth.uid() = id 
+    OR 
+    (select role from profiles where id = auth.uid()) = 'admin'::user_role
+);
 
 drop policy if exists "Users can insert own profile" on profiles;
 create policy "Users can insert own profile" on profiles for insert with check (auth.uid() = id);
